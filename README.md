@@ -135,7 +135,11 @@ Because iOS 14.5.1 / iPhone XS is outside some TrollStore CoreTrust ranges, AppS
 
 ## Troubleshooting
 
-- **Calls not showing:** WhatsApp rolls out calling features gradually and may gate availability by account/platform/version. The wrapper spoofs desktop Safari and enables media permissions, but availability is ultimately controlled by WhatsApp.
+- **"Sorry, something went wrong" on WhatsApp Web:** This is usually a WhatsApp Web bootstrap/runtime issue (common on older iOS WebKit builds or stale site data). Try:
+  1. Tap **Reload** (top-right).
+  2. Long-press **Reload** for options: *Reload Home*, *Clear Site Data & Reload*, or switch desktop UA (Safari macOS / Chrome macOS) then reload.
+  3. If it still fails, WhatsApp Web's current bundle may require newer WebKit APIs than iOS 14.5.1 provides (a hard compatibility limit).
+- **Calls not showing:** WhatsApp rolls out calling features gradually and may gate availability by account/platform/version. The wrapper spoofs desktop Safari/macOS and enables media permissions, but availability is ultimately controlled by WhatsApp.
 - **Stuck on loading / blank page:** Check network connectivity and try pull-to-refresh.
 - **Session logs out:** WhatsApp may expire linked-device sessions; relink via QR code.
 - **Audio route issues:** iOS handles call audio routing; test with speaker/headphones/Bluetooth.
