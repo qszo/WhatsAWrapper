@@ -1,4 +1,4 @@
-import UIKit
+﻿import UIKit
 import WebKit
 import AVFoundation
 import Photos
@@ -68,11 +68,11 @@ final class ViewController: UIViewController {
         }
 
         let preferences = WKPreferences()
-        preferences.javaScriptEnabled = true
         preferences.javaScriptCanOpenWindowsAutomatically = true
         config.preferences = preferences
 
         let pagePreferences = WKWebpagePreferences()
+        pagePreferences.allowsContentJavaScript = true
         if #available(iOS 13.0, *) {
             pagePreferences.preferredContentMode = .desktop
         }
@@ -682,8 +682,7 @@ final class ViewController: UIViewController {
         """
         return WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
     }
-}
-    
+
     // MARK: - Navigation Helpers
 
     private func isAllowedWhatsAppURL(_ url: URL) -> Bool {
