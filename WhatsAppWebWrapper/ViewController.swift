@@ -11,17 +11,42 @@ final class ViewController: UIViewController {
 
     private enum Constants {
         static let whatsappURL = URL(string: "https://web.whatsapp.com")!
-        /// Modern macOS Safari desktop UA to unlock WhatsApp Web desktop features (including calls).
-        static let desktopUserAgent =
+        /// Modern macOS Safari desktop UA (matches the requested spoofing profile).
+        static let safariDesktopUserAgent =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
+        /// Chrome-on-macOS desktop UA fallback (sometimes passes WA Web checks differently).
+        static let chromeDesktopUserAgent =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        static let userAgentDefaultsKey = "WhatsAppWrapper.UserAgentMode"
         static let processPool = WKProcessPool()
+    }
+
+    private enum UserAgentMode: String {
+        case safari
+        case chrome
+
+        var title: String {
+            switch self {
+            case .safari: return "Safari macOS (Default)"
+            case .chrome: return "Chrome macOS"
+            }
+        }
+
+        var userAgent: String {
+            switch self {
+            case .safari: return Constants.safariDesktopUserAgent
+            case .chrome: return Constants.chromeDesktopUserAgent
+            }
+        }
     }
 
     // MARK: - Properties
 
     private var webView: WKWebView!
     private var progressView: UIProgressView!
+    private var reloadButton: UIButton!
     private var estimatedProgressObserver: NSKeyValueObservation?
     private var titleObserver: NSKeyValueObservation?
 
@@ -48,6 +73,19 @@ final class ViewController: UIViewController {
     }
 
     // MARK: - Setup
+
+    private func currentUserAgentMode() -> UserAgentMode {
+        let raw = UserDefaults.standard.string(forKey: Constants.userAgentDefaultsKey)
+        return UserAgentMode(rawValue: raw ?? "") ?? .safari
+    }
+
+    private func applyUserAgentMode(_ mode: UserAgentMode, reload: Bool) {
+        UserDefaults.standard.set(mode.rawValue, forKey: Constants.userAgentDefaultsKey)
+        webView.customUserAgent = mode.userAgent
+        if reload {
+            loadWhatsApp()
+        }
+    }
 
     private func configureWebView() {
         let config = WKWebViewConfiguration()
@@ -87,7 +125,7 @@ final class ViewController: UIViewController {
         config.userContentController = controller
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.customUserAgent = Constants.desktopUserAgent
+        webView.customUserAgent = currentUserAgentMode().userAgent
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -109,6 +147,20 @@ final class ViewController: UIViewController {
         progress.alpha = 0
         view.addSubview(progress)
         self.progressView = progress
+
+        // Small recovery button (useful if WA Web gets stuck on an error page).
+        let button = UIButton(type: .system)
+        button.setTitle("Reload", for: .normal)
+        button.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        button.setTitleColor(.white, for: .normal)
+        button.backgroundColor = UIColor(white: 0.1, alpha: 0.55)
+        button.layer.cornerRadius = 14
+        button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        button.addTarget(self, action: #selector(reloadTapped), for: .touchUpInside)
+        button.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(reloadLongPressed(_:))))
+        view.addSubview(button)
+        self.reloadButton = button
+
         layoutProgressView()
 
         estimatedProgressObserver = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] webView, _ in
@@ -120,14 +172,20 @@ final class ViewController: UIViewController {
         refreshControl.tintColor = .white
         refreshControl.addTarget(self, action: #selector(handleRefresh(_:)), for: .valueChanged)
         webView.scrollView.refreshControl = refreshControl
-
-        // Long-press reload shortcut is handled by native menu; also add a subtle double-tap top bar area? Not necessary.
     }
 
     private func layoutProgressView() {
         let top = view.safeAreaInsets.top
         progressView.frame = CGRect(x: 0, y: top, width: view.bounds.width, height: 2)
         view.bringSubviewToFront(progressView)
+
+        if let reloadButton = reloadButton {
+            let size = CGSize(width: 72, height: 28)
+            let x = view.bounds.width - size.width - 10 - view.safeAreaInsets.right
+            let y = top + 6
+            reloadButton.frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+            view.bringSubviewToFront(reloadButton)
+        }
     }
 
     private func updateProgress(_ value: Float) {
@@ -155,6 +213,68 @@ final class ViewController: UIViewController {
         webView.reload()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
             sender.endRefreshing()
+        }
+    }
+
+    @objc private func reloadTapped() {
+        if webView.url != nil {
+            webView.reload()
+        } else {
+            loadWhatsApp()
+        }
+    }
+
+    @objc private func reloadLongPressed(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        let current = currentUserAgentMode()
+        let alert = UIAlertController(
+            title: "WhatsApp Web Options",
+            message: "If WhatsApp shows an error page, try clearing site data or switching the desktop user-agent.\n\nCurrent UA: \(current.title)",
+            preferredStyle: .actionSheet
+        )
+        alert.addAction(UIAlertAction(title: "Reload Page", style: .default, handler: { [weak self] _ in
+            self?.webView.reload()
+        }))
+        alert.addAction(UIAlertAction(title: "Reload Home (web.whatsapp.com)", style: .default, handler: { [weak self] _ in
+            self?.loadWhatsApp()
+        }))
+
+        let safariTitle = current == .safari ? "✓ Use Safari macOS UA" : "Use Safari macOS UA"
+        alert.addAction(UIAlertAction(title: safariTitle, style: .default, handler: { [weak self] _ in
+            self?.applyUserAgentMode(.safari, reload: true)
+        }))
+
+        let chromeTitle = current == .chrome ? "✓ Use Chrome macOS UA" : "Use Chrome macOS UA"
+        alert.addAction(UIAlertAction(title: chromeTitle, style: .default, handler: { [weak self] _ in
+            self?.applyUserAgentMode(.chrome, reload: true)
+        }))
+
+        alert.addAction(UIAlertAction(title: "Clear Site Data & Reload", style: .destructive, handler: { [weak self] _ in
+            self?.clearWebsiteDataAndReload()
+        }))
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+
+        if let pop = alert.popoverPresentationController {
+            pop.sourceView = reloadButton
+            pop.sourceRect = reloadButton.bounds
+        }
+        present(alert, animated: true)
+    }
+
+    private func clearWebsiteDataAndReload() {
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let store = webView.configuration.websiteDataStore
+        store.fetchDataRecords(ofTypes: types) { [weak self] records in
+            let waRecords = records.filter { record in
+                let name = record.displayName.lowercased()
+                return name.contains("whatsapp") || name.contains("whatsapp.net")
+            }
+            let toRemove = waRecords.isEmpty ? records : waRecords
+            store.removeData(ofTypes: types, for: toRemove) {
+                DispatchQueue.main.async {
+                    self?.loadWhatsApp()
+                }
+            }
         }
     }
 
@@ -188,6 +308,60 @@ final class ViewController: UIViewController {
             'use strict';
             if (window.__waPolyfillsApplied) return;
             window.__waPolyfillsApplied = true;
+
+            // Desktop-compatibility hints (helps WhatsApp Web feature detection on mobile WebKit).
+            try {
+                var nav = window.navigator;
+                var ua = (nav && nav.userAgent) || '';
+                var isChromeUA = ua.indexOf('Chrome/') !== -1;
+                var isSafariUA = !isChromeUA && ua.indexOf('Safari/') !== -1;
+                if (nav) {
+                    if (navigator.platform !== 'MacIntel') {
+                        try { Object.defineProperty(navigator, 'platform', { get: function() { return 'MacIntel'; }, configurable: true }); } catch (e) {}
+                    }
+                    // Keep touch capability intact (iPhone has touch). Some WA checks use this,
+                    // but forcing 0 can break touch interactions; leave native value.
+
+                    if (isChromeUA) {
+                        try { Object.defineProperty(navigator, 'vendor', { get: function() { return 'Google Inc.'; }, configurable: true }); } catch (e) {}
+                        if (!window.chrome) { window.chrome = { runtime: {} }; }
+                        if (!navigator.userAgentData) {
+                            try {
+                                Object.defineProperty(navigator, 'userAgentData', {
+                                    get: function() {
+                                        return {
+                                            brands: [
+                                                { brand: 'Chromium', version: '131' },
+                                                { brand: 'Google Chrome', version: '131' },
+                                                { brand: 'Not_A Brand', version: '24' }
+                                            ],
+                                            mobile: false,
+                                            platform: 'macOS',
+                                            getHighEntropyValues: function() {
+                                                return Promise.resolve({
+                                                    platform: 'macOS',
+                                                    platformVersion: '14.0.0',
+                                                    architecture: 'x86',
+                                                    model: '',
+                                                    uaFullVersion: '131.0.0.0',
+                                                    fullVersionList: [
+                                                        { brand: 'Chromium', version: '131.0.0.0' },
+                                                        { brand: 'Google Chrome', version: '131.0.0.0' },
+                                                        { brand: 'Not_A Brand', version: '24.0.0.0' }
+                                                    ]
+                                                });
+                                            }
+                                        };
+                                    },
+                                    configurable: true
+                                });
+                            } catch (e) {}
+                        }
+                    } else if (isSafariUA) {
+                        try { Object.defineProperty(navigator, 'vendor', { get: function() { return 'Apple Computer, Inc.'; }, configurable: true }); } catch (e) {}
+                    }
+                }
+            } catch (e) { /* no-op */ }
 
             // Array.prototype.at
             if (!Array.prototype.at) {
@@ -310,6 +484,120 @@ final class ViewController: UIViewController {
                 };
             }
 
+            // Promise.withResolvers
+            if (!Promise.withResolvers) {
+                Promise.withResolvers = function() {
+                    var resolve, reject;
+                    var promise = new Promise(function(res, rej) { resolve = res; reject = rej; });
+                    return { promise: promise, resolve: resolve, reject: reject };
+                };
+            }
+
+            // Object.groupBy / Map.groupBy
+            if (!Object.groupBy) {
+                Object.groupBy = function(items, callbackfn) {
+                    var obj = Object.create(null);
+                    var i = 0;
+                    for (var item of items) {
+                        var key = callbackfn(item, i++);
+                        var k = (typeof key === 'object' && key !== null) ? key : String(key);
+                        if (!Object.prototype.hasOwnProperty.call(obj, k)) obj[k] = [];
+                        obj[k].push(item);
+                    }
+                    return obj;
+                };
+            }
+            if (typeof Map !== 'undefined' && !Map.groupBy) {
+                Map.groupBy = function(items, callbackfn) {
+                    var map = new Map();
+                    var i = 0;
+                    for (var item of items) {
+                        var key = callbackfn(item, i++);
+                        if (!map.has(key)) map.set(key, []);
+                        map.get(key).push(item);
+                    }
+                    return map;
+                };
+            }
+
+            // Array newer methods used by modern bundles
+            if (!Array.prototype.findLast) {
+                Object.defineProperty(Array.prototype, 'findLast', {
+                    value: function(predicate, thisArg) {
+                        for (var i = this.length - 1; i >= 0; i--) {
+                            if (predicate.call(thisArg, this[i], i, this)) return this[i];
+                        }
+                        return undefined;
+                    }, writable: true, enumerable: false, configurable: true
+                });
+            }
+            if (!Array.prototype.findLastIndex) {
+                Object.defineProperty(Array.prototype, 'findLastIndex', {
+                    value: function(predicate, thisArg) {
+                        for (var i = this.length - 1; i >= 0; i--) {
+                            if (predicate.call(thisArg, this[i], i, this)) return i;
+                        }
+                        return -1;
+                    }, writable: true, enumerable: false, configurable: true
+                });
+            }
+            if (!Array.prototype.toSorted) {
+                Object.defineProperty(Array.prototype, 'toSorted', {
+                    value: function(compareFn) { return Array.prototype.slice.call(this).sort(compareFn); },
+                    writable: true, enumerable: false, configurable: true
+                });
+            }
+            if (!Array.prototype.toReversed) {
+                Object.defineProperty(Array.prototype, 'toReversed', {
+                    value: function() { return Array.prototype.slice.call(this).reverse(); },
+                    writable: true, enumerable: false, configurable: true
+                });
+            }
+            if (!Array.prototype.toSpliced) {
+                Object.defineProperty(Array.prototype, 'toSpliced', {
+                    value: function(start, deleteCount) {
+                        var arr = Array.prototype.slice.call(this);
+                        var args = Array.prototype.slice.call(arguments);
+                        Array.prototype.splice.apply(arr, args);
+                        return arr;
+                    }, writable: true, enumerable: false, configurable: true
+                });
+            }
+            if (!Array.prototype.with) {
+                Object.defineProperty(Array.prototype, 'with', {
+                    value: function(index, value) {
+                        var len = this.length;
+                        var i = Number(index);
+                        if (i < 0) i = len + i;
+                        if (i < 0 || i >= len) throw new RangeError('Invalid index');
+                        var copy = Array.prototype.slice.call(this);
+                        copy[i] = value;
+                        return copy;
+                    }, writable: true, enumerable: false, configurable: true
+                });
+            }
+
+            // URL.canParse
+            if (typeof URL !== 'undefined' && !URL.canParse) {
+                URL.canParse = function(url, base) {
+                    try { new URL(url, base); return true; } catch (e) { return false; }
+                };
+            }
+
+            // crypto.randomUUID
+            try {
+                if (window.crypto && !window.crypto.randomUUID) {
+                    window.crypto.randomUUID = function() {
+                        var bytes = new Uint8Array(16);
+                        (window.crypto.getRandomValues || function(b){ for (var i=0;i<b.length;i++) b[i]=Math.floor(Math.random()*256); })(bytes);
+                        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+                        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                        var hex = Array.from(bytes).map(function(b){ return b.toString(16).padStart(2,'0'); }).join('');
+                        return hex.slice(0,8)+'-'+hex.slice(8,12)+'-'+hex.slice(12,16)+'-'+hex.slice(16,20)+'-'+hex.slice(20);
+                    };
+                }
+            } catch (e) {}
+
             // String.prototype.replaceAll
             if (!String.prototype.replaceAll) {
                 Object.defineProperty(String.prototype, 'replaceAll', {
@@ -370,6 +658,18 @@ final class ViewController: UIViewController {
             if (navigator.mediaDevices && !navigator.mediaDevices.enumerateDevices) {
                 navigator.mediaDevices.enumerateDevices = function() { return Promise.resolve([]); };
             }
+
+            // Basic error reporting to native console (helps diagnose WA Web boot failures).
+            try {
+                window.addEventListener('error', function(e) {
+                    var msg = (e && e.message) ? e.message : String(e);
+                    console.log('[WhatsAppWrapper] window.error: ' + msg);
+                });
+                window.addEventListener('unhandledrejection', function(e) {
+                    var reason = e && e.reason ? (e.reason.message || String(e.reason)) : 'unknown';
+                    console.log('[WhatsAppWrapper] unhandledrejection: ' + reason);
+                });
+            } catch (e) {}
 
             console.log('[WhatsAppWrapper] Polyfills applied');
         })();
@@ -887,3 +1187,4 @@ extension ViewController: WKScriptMessageHandler {
         print("[WhatsAppWrapper] JS message: \(message.body)")
     }
 }
+
